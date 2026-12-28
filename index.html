@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>QCM — Tirage aléatoire</title>
+<!--
+  ============================================================
+  MINI QCM — MODE D'EMPLOI
+  ============================================================
+  1) VOS QUESTIONS : modifiez la banque ci-dessous (const BANQUE).
+     Question à choix unique : { q: "énoncé", choix: ["a","b","c"], bonne: 0 }
+       "bonne" = index du bon choix (0 = premier choix, 1 = deuxième...).
+     Question à choix multiples (l'élève coche TOUTES les bonnes réponses) :
+       { q: "énoncé", choix: ["a","b","c","d"], bonnes: [0, 2] }
+       "bonnes" = tableau des index des bonnes réponses (2 ou plus possible).
+  2) NOMBRE DE QUESTIONS TIRÉES : const NB_QUESTIONS.
+  3) ENVOI DES SCORES VERS GOOGLE SHEETS :
+     a. Créez une feuille Google Sheets.
+     b. Extensions → Apps Script, collez le script ci-dessous.
+     c. Déployer → Nouveau déploiement → type "Application Web"
+        - Exécuter en tant que : Moi
+        - Accès : Tout le monde
+     d. Copiez l'URL obtenue et collez-la dans CONFIG.URL_SCRIPT.
+  SCRIPT APPS SCRIPT À COLLER :
+  --------------------------------
+  function doPost(e) {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    let sh = ss.getSheetByName('Résultats') || ss.insertSheet('Résultats');
+    if (sh.getLastRow() === 0) {
+      sh.appendRow(['Horodatage', 'Nom', 'Score', 'Total', 'Détail']);
+    }
+    const d = JSON.parse(e.postData.contents);
+    sh.appendRow([new Date(), d.nom, d.score, d.total, d.detail]);
+    return ContentService.createTextOutput('OK');
+  }
+  --------------------------------
+  Note : sans URL de script configurée, le QCM fonctionne quand même
+  (le score est affiché à l'élève, l'envoi est simplement ignoré).
+  ============================================================
+-->
+<style>
+  :root {
+    font-family: Inter, system-ui, sans-serif;
+    color: #111827;
+    background: #f1f5f9;
+    --accent: #4f46e5;
+    --ok: #16a34a;
+    --ko: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; display: flex; justify-content: center; padding: 24px 12px; }
+  main { width: 100%; max-width: 640px; }
+  .card {
+    background: #fff; border-radius: 16px; padding: 28px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.08); margin-bottom: 16px;
+  }
+  h1 { font-size: 1.4rem; margin: 0 0 6px; }
+  .sous { color: #64748b; margin: 0 0 20px; font-size: .95rem; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  input[type=text] {
+    width: 100%; padding: 12px; font-size: 1rem;
+    border: 1.5px solid #cbd5e1; border-radius: 10px; margin-bottom: 14px;
+  }
+  input[type=text]:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  button {
+    background: var(--accent); color: #fff; border: none; border-radius: 10px;
+    padding: 13px 22px; font-size: 1rem; font-weight: 600; cursor: pointer; width: 100%;
+  }
+  button:disabled { background: #94a3b8; cursor: not-allowed; }
+  .progression { font-size: .85rem; color: #64748b; margin-bottom: 8px; }
+  .barre { height: 6px; background: #e2e8f0; border-radius: 3px; margin-bottom: 20px; }
+  .barre > div { height: 100%; background: var(--accent); border-radius: 3px; transition: width .3s; }
+  .question { font-size: 1.1rem; font-weight: 600; margin-bottom: 16px; line-height: 1.4; }
+  .choix { display: flex; flex-direction: column; gap: 10px; }
+  .choix button {
+    background: #f8fafc; color: #111827; border: 1.5px solid #cbd5e1;
+    text-align: left; padding: 13px 16px; font-weight: 500; width: 100%;
+  }
+  .choix button:hover:not(:disabled) { border-color: var(--accent); }
+  .choix button.selectionnee { border-color: var(--accent); background: #eef2ff; }
+  .consigne-multi { font-size: .85rem; color: #64748b; margin: -8px 0 12px; }
+  #btn-valider { margin-top: 14px; }
+  .choix button.bonne { background: #dcfce7; border-color: var(--ok); color: #14532d; }
+  .choix button.mauvaise { background: #fee2e2; border-color: var(--ko); color: #7f1d1d; }
+  .verdict { margin-top: 16px; font-weight: 700; }
+  .verdict.ok { color: var(--ok); }
+  .verdict.ko { color: var(--ko); }
+  .score-final { font-size: 2.2rem; font-weight: 800; color: var(--accent); text-align: center; margin: 10px 0; }
+  .envoi { text-align: center; font-size: .9rem; color: #64748b; margin-top: 10px; }
+  .envoi.err { color: var(--ko); }
+  .cache { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <!-- Écran 1 : accueil -->
+  <section id="ecran-accueil" class="card">
+    <h1 id="titre-qcm">QCM</h1>
+    <p class="sous" id="sous-titre"></p>
+    <label for="champ-nom">Votre nom et prénom</label>
+    <input type="text" id="champ-nom" placeholder="Ex. : Marie Dupont" autocomplete="name" />
+    <button id="btn-demarrer">Commencer le QCM</button>
+  </section>
+
+  <!-- Écran 2 : question -->
+  <section id="ecran-quiz" class="card cache">
+    <p class="progression" id="progression"></p>
+    <div class="barre"><div id="barre-progression"></div></div>
+    <p class="question" id="texte-question"></p>
+    <div class="choix" id="zone-choix"></div>
+    <p class="verdict cache" id="verdict"></p>
+  </section>
+
+  <!-- Écran 3 : résultat -->
+  <section id="ecran-fin" class="card cache">
+    <h1 style="text-align:center">Résultat</h1>
+    <p class="score-final" id="score-final"></p>
+    <p style="text-align:center; color:#64748b" id="message-final"></p>
+    <p class="envoi" id="statut-envoi"></p>
+  </section>
+</main>
+
+<script>
+// ================== À PERSONNALISER ==================
+const CONFIG = {
+  titre: 'QCM Circulateurs',
+  // Collez ici l'URL de votre Application Web Apps Script (voir le mode d'emploi
+  // en commentaire tout en haut de ce fichier) :
+  URL_SCRIPT: 'https://script.google.com/macros/s/AKfycbwCcucuWatMwJcwUnbdfH43gxN6CMwyFRHilRZ8j0SXUNJP9plnLRz53B0nD8-f_xsX/exec',
+  NB_QUESTIONS: 20,   // nombre de questions tirées à chaque partie
+};
+
+// ====== BANQUE DE QUESTIONS (remplacez par les vôtres) ======
+const BANQUE = [
+
+
+  { q: 'Quel est le rôle principal d\'une vanne de régulation ?', choix: ['Moduler le débit pour réguler la puissance d\'un émetteur', 'Augmenter la pression statique', 'Filtrer les particules', 'Remplacer le circulateur'], bonne: 0 },
+  { q: 'Quel est le rôle des vannes de régulation ?', choix: ['Moduler un débit, sous l\'action d\'un servomoteur commandé par un signal progressif d\'ouverture', 'Ouvrir ou fermer une vanne sous l\'action d\'un servomoteur commandé par un signal tout ou rien', 'Maintenir la pression du réseau de production', 'Chauffer l\'eau du circuit'], bonne: 0 },
+  { q: 'Quels éléments caractérisent une vanne de régulation ?', choix: ['Elle module un débit', 'Elle possède un servomoteur', 'Elle reçoit un signal progressif d\'ouverture', 'Elle fonctionne uniquement en tout-ou-rien'], bonnes: [0, 1, 2] },
+  { q: 'Quelles positions peut prendre une vanne de régulation ?', choix: ['N\'importe quelle position entre sa fermeture et son ouverture complète', 'Uniquement la position fermée ou ouverte', 'Uniquement les trois positions prédéfinies lors de l\'installation', 'La position de travail ou la position de sécurité'], bonne: 0 },
+  { q: 'Quel organe interne équipe couramment une vanne de régulation à deux voies ?', choix: ['Un clapet à soupape', 'Une turbine', 'Un filtre obligatoire', 'Un flotteur'], bonne: 0 },
+  { q: 'Selon quel principe fonctionnent couramment les vannes de régulation à deux voies ?', choix: ['À soupape (ou à siège) : la tige se translate et provoque l\'ouverture de la section de passage', 'À boisseau conique tournant à 90°', 'À membrane', 'À turbine'], bonne: 0 },
+  { q: 'Sur une vanne à deux voies à soupape, que provoque le déplacement de la tige ?', choix: ['L\'ouverture de la section de passage', 'La rotation du circulateur', 'La purge du circuit', 'La variation de température dans la chaudière'], bonne: 0 },
+  { q: 'Quel est le sens de circulation à respecter sur une vanne à deux voies à soupape ?', choix: ['Celui indiqué par la flèche sur le corps, conduisant à lever le clapet', 'Uniquement moteur en haut', 'Uniquement moteur en bas', 'Celui indiqué par la flèche sur le corps, conduisant à baisser le clapet'], bonne: 0 },
+  { q: 'Que doit indiquer la flèche portée sur le corps d\'une vanne ?', choix: ['Le sens de circulation du fluide', 'Le sens de démontage du servomoteur', 'Le sens de rotation du circulateur', 'La valeur du Kvs'], bonne: 0 },
+  { q: 'Quelles sont les trois voies d\'une vanne à trois voies ?', choix: ['La voie directe', 'La voie bipasse', 'La voie commune', 'La voie de décharge'], bonnes: [0, 1, 2] },
+  { q: 'Quelles sont les trois voies d\'une vanne à trois voies ?', choix: ['Voie directe', 'Voie bipasse', 'Voie commune', 'Voie de purge'], bonnes: [0, 1, 2] },
+  { q: 'Comment est repérée la voie commune sur le symbole d\'une vanne à trois voies ?', choix: ['Par un triangle blanc', 'Par un rond noir', 'Par la lettre C', 'Par un trait double'], bonne: 0 },
+  { q: 'Par quel symbole la voie commune peut-t-elle repérée sur un schéma  ?', choix: ['Par un triangle blanc', 'Par un cercle noir', 'Par une flèche rouge', 'Par un carré'], bonne: 0 },
+  { q: 'Quelle particularité présente la voie commune d\'une vanne à trois voies ?', choix: ['Elle est parcourue par un débit constant et placée en série avec le circulateur', 'Elle est parcourue par un débit variable', 'Elle est parcourue par un débit variable et placée en série avec le circulateur', 'Elle est réglable'], bonne: 0 },
+  { q: 'Quelle particularité de débit présente la voie commune ?', choix: ['Son débit est constant', 'Son débit est toujours nul', 'Son débit varie comme la voie directe', 'Son débit est maximal'], bonnes: [0, 3] },
+  { q: 'Une vanne à trois voies ouverte à 40 % correspond à quoi ?', choix: ['Une ouverture de 40 % de la voie directe et de 60 % de la voie bipasse', 'Une ouverture de 60 % de la voie directe et de 40 % de la voie bipasse', 'Une ouverture de 40 % des trois voies', 'Un débit de 40 % du débit nominal'], bonne: 0 },
+  { q: 'À quelle voie se réfère le pourcentage d\'ouverture d\'une vanne trois voies ?', choix: ['À la voie directe', 'À la voie bipasse', 'À la voie commune', 'À la somme des voies'], bonne: 0 },
+  { q: 'Quelles affirmations sur le montage d\'une vanne à trois voies sont exactes ?', choix: ['Les sens d\'écoulement doivent être respectés selon les prescriptions du fabricant', 'Les voies directe et bipasse ne doivent pas être interverties', 'Les voies directes et bipasse sont interchangeables'], bonnes: [0, 1] },
+  { q: 'Une vanne trois voies est ouverte à 40 %. Quelle est l\'ouverture de la voie bipasse ?', choix: ['0.4', '0.5', '0.6', '1'], bonne: 2 },
+  { q: 'Quelles technologies de vannes à trois voies sont utilisées ?', choix: ['Les vannes à soupape', 'Les vannes à secteur', 'Les vannes à boisseau', 'Les vannes à décanteur'], bonnes: [0, 1, 2] },
+  { q: 'Quelles précautions respecter au montage d\'une vanne trois voies ?', choix: ['Respecter les sens d\'écoulement', 'Respecter le repérage des voies', 'Suivre les prescriptions du fabricant', 'Intervertir voie directe et bipasse quand c\'est nécessaire'], bonnes: [0, 1, 2] },
+  { q: 'Quelles caractéristiques présentent les vannes à secteur ?', choix: ['Un secteur mis en rotation sur 90° obturant les voies directe et bipasse', 'Une moins bonne étanchéité à la fermeture que les vannes à soupape', 'Une plus grande sensibilité au blocage lorsque l\'eau est chargée de particules', 'Une meilleure étanchéité que les vannes à soupape'], bonnes: [0, 1, 2] },
+  { q: 'Les voies directe et bipasse sont-elles interchangeables ?', choix: ['Oui, toujours', 'Non, elles ne sont pas interchangeables', 'Oui, si le servomoteur est inversé', 'Uniquement sur les vannes à secteur'], bonne: 1 },
+  { q: 'Pourquoi les vannes à trois voies à soupape fonctionnent-elles en général avec un écoulement convergent ?', choix: ['Pour tendre à lever le clapet et éviter les risques de claquement pour des positions proches de la fermeture', 'Pour augmenter le débit nominal', 'Pour réduire le Kvs', 'Pour faciliter le dégazage'], bonne: 0 },
+  { q: 'Quelles technologies de vannes trois voies sont citées?', choix: ['À soupape', 'À secteur', 'À boisseau', 'À membrane'], bonnes: [0, 1, 2] },
+  { q: 'Comment les vannes de régulation modulent-elles la puissance d\'un émetteur ?', choix: ['Soit par variation de débit au primaire de l\'émetteur (alimentation à température constante)', 'Soit par variation de température en entrée primaire de l\'émetteur (alimentation à débit constant)', 'par variation de la pression de vapeur'], bonnes: [0, 1] },
+  { q: 'Comment fonctionne l\'obturateur d\'une vanne à secteur ?', choix: ['Il tourne sur 90°', 'Il se déplace verticalement', 'Il se dilate avec la température', 'Il est entraîné sans actionneur'], bonne: 0 },
+  { q: 'Dans un montage de régulation par variation de débit avec une vanne à deux voies, où est placée la vanne et que devient le débit soutiré ?', choix: ['En série avec l\'émetteur, le débit soutiré au réseau étant variable', 'En parallèle avec l\'émetteur, à débit constant', 'En sortie de circulateur, à débit constant', 'En dérivation permanente'], bonne: 0 },
+  { q: 'Quels inconvénients des vannes à secteur sont signalés ?', choix: ['Étanchéité à la fermeture moins bonne', 'Sensibilité au blocage avec une eau chargée', 'Elle sont généralement trop bon marché par rapport aux modèles à soupape et donc moins fiables.', 'Impossibilité à réguler'], bonnes: [0, 1] },
+  { q: 'Quelles sont des applications typiques de la régulation par variation de débit avec vanne à deux voies ?', choix: ['Régulation de ventilo-convecteurs et de batteries de centrales de traitement d\'air', 'Régulation de planchers chauffants', 'Alimentation des vases d\'expansion'], bonnes: [0, 1] },
+  { q: 'Quels est le principe général de régulation de puissance avec une vanne de régulation?', choix: ['Variation de débit ou de température d\'entrée', 'Variation de pression ou de vitesse ventilateur', 'Variation de diamètre ou longueur des tuyaux', 'Variation de volume ou de masse du fluide'], bonne: 0 },
+  { q: 'Dans un montage en « décharge » avec une vanne à trois voies, que devient le débit soutiré au réseau de distribution ?', choix: ['Il reste constant, la vanne envoie une partie du débit vers l\'émetteur et le reste est retournée au réseau', 'Il est variable. La vanne soutire uniquement ce qui est necessaire et l\'envoie à l\'émetteur.', 'Il s\'annule à vanne fermée', 'Il double à vanne ouverte'], bonne: 0 },
+  { q: 'Dans une régulation par variation de débit, à quelle température l\'émetteur est-il alimenté ?', choix: ['À température constante', 'À température toujours croissante', 'À température ambiante', 'Avec la température maximale en chaud et minimale en froid'], bonnes: [0, 3] },
+  { q: 'Quels sont les deux montages en « décharge » possibles avec une vanne à trois voies ?', choix: ['Montée en entrée de l\'émetteur (« décharge »)', 'Montée en sortie de l\'émetteur (« décharge inversée »)', 'Montée en dérivation totale du circuit'], bonnes: [0, 1] },
+  { q: 'Comment est installée une vanne deux voies pour réguler le débit d\'un émetteur ?', choix: ['En série avec l\'émetteur', 'En parallèle du circulateur', 'Sur le vase d\'expansion', 'En dérivation sur la pompe'], bonne: 0 },
+  { q: 'Quelle différence entre les montages en « décharge » et en « décharge inversée » ?', choix: ['L\'alimentation interne de la vanne : débits divergents (décharge) ou convergents (décharge inversée) dans la vanne', 'La puissance régulée de l\'émetteur', 'La consigne de température', 'Le type de servomoteur'], bonne: 0 },
+  { q: 'Quelles conséquences présente la régulation par vanne deux voies ?', choix: ['Le débit de l\'émetteur varie', 'Le débit soutiré au réseau est variable', 'Elle active la variation de vitesse du circulateur', 'Le débit du réseau reste nécessairement constant'], bonnes: [0, 1, 2] },
+  { q: 'Pourquoi le choix d\'une vanne à deux voies est-il conseillé pour réguler le débit d\'un émetteur ?', choix: ['Il induit un débit variable dans le réseau de distribution, ce qui rend effective la variation de vitesse du circulateur', 'Il supprime le besoin d\'équilibrage', 'Il fonctionne sans servomoteur', 'Il réduit la température de départ'], bonne: 0 },
+  { q: 'Quelles applications de vannes deux voies sont citées ?', choix: ['Ventilo-convecteurs', 'Batteries de CTA', 'Planchers chauffants', 'Robinets thermostatiques'], bonnes: [0, 1, 2, 3] },
+  { q: 'Dans un montage en « mélange », comment la variation de température est-elle obtenue ?', choix: ['Par un mélange entre le débit d\'eau venant de la production et le débit d\'eau de retour de l\'émetteur, l\'émetteur étant alimenté à débit constant', 'Par variation du débit soutiré au réseau', 'Par variation de la puissance du générateur uniquement', 'Par injection d\'eau froide du réseau'], bonne: 0 },
+  { q: 'Avec une vanne trois voies en régulation par variation de débit, quel débit est soutiré au réseau ?', choix: ['Un débit constant', 'Un débit toujours nul', 'Un débit qui dépend uniquement de l\'ouverture directe', 'Un débit supérieur à celui du circulateur'], bonne: 0 },
+  { q: 'Quels sont les deux montages en « mélange » possibles avec une vanne à trois voies ?', choix: ['Montée en entrée de l\'émetteur (« mélange »)', 'Montée en sortie de l\'émetteur (« mélange inversé »)', 'Montée en dérivation sur le bipasse'], bonnes: [0, 1] },
+  { q: 'Une vanne trois voies placée à l\'entrée de l\'émetteur pour faire varier son débit réalise un montage en :', choix: ['Décharge', 'Mélange', 'Cascade', 'Série inversée'], bonne: 0 },
+  { q: 'Quelles sont des applications typiques de la régulation centrale par mélange ?', choix: ['Régulation de la température d\'eau au départ d\'une installation de radiateurs', 'Régulation de planchers chauffants ou de ventilo-convecteurs en fonction de la température extérieure', 'Régulation terminale de chaque radiateur en série'], bonnes: [0, 1] },
+  { q: 'Une vanne trois voies placée à la sortie de l\'émetteur en régulation de débit réalise un montage en :', choix: ['Décharge inversée', 'Mélange inversé', 'Injection directe', 'Régulation primaire'], bonne: 0 },
+  { q: 'Pourquoi le montage en « mélange » est-il rarement utilisé en régulation terminale ?', choix: ['Il induit la mise en place d\'un circulateur par émetteur', 'Il est interdit par la réglementation', 'Il ne fonctionne qu\'en eau glacée', 'Il nécessite une bouteille de découplage par émetteur'], bonne: 0 },
+  { q: 'Concernant décharge et décharge inversée, quelles affirmations sont exactes ?', choix: ['Même objectif de régulation de puissance', 'Équivalence du point de vue de la commande', 'Sens d\'écoulement interne différent', 'Raccordement des voies dans le même sens'], bonnes: [0, 1, 2] },
+  { q: 'Par définition, à quoi correspond le Kv d\'une vanne ?', choix: ['Au débit en m³/h la parcourant lorsqu\'elle est soumise à une pression différentielle de 1 bar', 'À sa perte de charge à débit nominal', 'À son coefficient de sécurité', 'À son diamètre nominal'], bonne: 0 },
+  { q: 'Quel type de vanne le guide conseille-t-il d\'utiliser de prefférence pour réguler le débit d\'un émetteur ?', choix: ['Une vanne deux voies', 'Une vanne trois voies', 'Une vanne d\'équilibrage', 'Une vanne d\'isolement'], bonne: 0 },
+  { q: 'Quelles affirmations sur le Kv sont exactes ?', choix: ['Il permet de caractériser une vanne indépendamment du circuit où elle sera installée', 'Les modèles proposés par les fabricants sont de type « linéaire » ou « égal pourcentage »', 'Il dépend de la température extérieure'], bonnes: [0, 1] },
+  { q: 'Quel est l\'intérêt de la vanne deux voies avec un circulateur à vitesse variable ?', choix: ['Elle crée un débit variable permettant une variation effective de vitesse', 'Elle impose un débit constant. Les reglages sont simplifiés', 'Elle supprime les pertes de charge', 'Elle remplace la régulation du circulateur'], bonne: 0 },
+  { q: 'À quoi correspond le Kvs d\'une vanne ?', choix: ['Au Kv de la vanne à 100 % d\'ouverture, utilisé lors du dimensionnement', 'Au Kv à 10 % d\'ouverture', 'Au débit de fuite à vanne fermée', 'À la vitesse d\'eau maximale admissible'], bonne: 0 },
+  { q: 'Quel est le principe de la régulation de puissance par mélange ?', choix: ['Faire varier la température d\'alimentation de l\'émetteur par mélange eau de production et retour émetteur', 'Faire varier la pression d\'alimentation de l\'émetteur', 'Faire varier le débit d\'alimentation de l\'émetteur en faisant varier la vitesse du circulateur', 'Modifier la puissance de l\'échangeur en mélangeant une partie du retour avec le départ'], bonne: 0 },
+  { q: 'Qu\'est-ce que le Kv0 (débit de fuite) d\'une vanne de régulation ?', choix: ['Le Kv de la vanne lorsqu\'elle est fermée, exprimé en pourcentage de Kvs, devant être le plus faible possible', 'Le Kv à l\'ouverture nominale', 'Le débit maximal de la vanne', 'Le débit de la voie bipasse'], bonne: 0 },
+  { q: 'Dans un montage en mélange, comment est alimenté l\'émetteur ?', choix: ['À débit constant', 'A température constante', 'À débit variable', 'A température variable'], bonnes: [0, 3] },
+  { q: 'Quelle caractéristique de vanne permet de compenser la non-linéarité des émetteurs et d\'assurer une régulation satisfaisante ?', choix: ['La caractéristique « égal pourcentage »', 'La caractéristique « linéaire »', 'La caractéristique « tout ou rien »', 'La caractéristique « quadratique »'], bonne: 0 },
+  { q: 'Une vanne trois voies placée sur le circuit d\'entrée de l\'émetteur en régulation par mélange réalise un montage en :', choix: ['Mélange', 'Décharge', 'Décharge inversée', 'Mélange inversé'], bonne: 0 },
+  { q: 'Quelle formule relie le débit et la perte de charge d\'une vanne caractérisée par son Kv ?', choix: ['q = Kv x √Δp (q en m³/h, Δp en bar, √=racine carré)', 'q = Kv x Δp', 'q = √Kv x Δp', 'q = Kv / Δp'], bonne: 0 },
+  { q: 'Une vanne trois voies placée sur le circuit de sortie de l\'émetteur en régulation par mélange réalise un montage en :', choix: ['Mélange inversé', 'Décharge inversée', 'Décharge', 'Mélange'], bonne: 0 },
+  { q: 'Comment adapter la formule si le fluide n\'a pas une masse volumique de 1000 kg/m³ ?', choix: ['q = Kv x √(Δp x 1000/ρ), avec ρ en kg/m³,q en m³/h, Δp en bar,√=racine carré', 'q = Kv x √(Δp x ρ/1000)', 'q = Kv x Δp x ρ', 'q = Kv / √ρ'], bonne: 0 },
+  { q: 'Pour quelles applications les montages en mélange sont-ils cités ?', choix: ['Régulation centrale d\'un réseau de radiateurs', 'Régulation centrale de planchers chauffants', 'Régulation centrale d\'un réseau de ventilo-convecteurs', 'Régulation terminale d\'un réseau d\'émetteur avec un circulateur commun'], bonnes: [0, 1, 2] },
+  { q: 'Quelle est la forme de l\'évolution de la puissance d\'un émetteur en fonction du débit qui l\'alimente ?', choix: ['Fortement incurvée, pour une efficacité courante proche de 0,3', 'Strictement linéaire', 'Proportionnelle au cube du débit', 'Constante'], bonne: 0 },
+  { q: 'Pourquoi la puissance d\'un émetteur n\'évolue-t-elle pas proportionnellement au débit ?', choix: ['Sa caractéristique d\'émission Puissance=f(débit) est fortement incurvée', 'La vanne a une efficacité courante proche de 0.3', 'L\'emetteur est toujours alimenté a température constante', 'Le circulateur compense les variations'], bonne: 0 },
+  { q: 'Quelles affirmations sur l\'autorité d\'une vanne de régulation sont exactes ?', choix: ['Elle est définie à l\'ouverture maximale par a = Δpv100 / (Δpv100 + Δpr100)', 'Elle est comprise entre 0 et 1, la vanne devant « s\'imposer » face au réseau', 'Elle ne dépend pas des pertes de charge du réseau'], bonnes: [0, 1] },
+  { q: 'Quelle caractéristique de vanne compense la non-linéarité courante des émetteurs ?', choix: ['Égal pourcentage', 'Linéaire', 'Tout ou rien', 'Ouverture constante'], bonne: 0 },
+  { q: 'Quelle plage d\'autorité garantit une régulation satisfaisante d\'une vanne de régulation ?', choix: ['Entre 0,33 et 0,5', 'Entre 0,1 et 0,2', 'Entre 0,7 et 1', 'Entre 0,5 et 0,9'], bonne: 0 },
+  { q: 'Que représente le KV d\'une vanne ?', choix: ['Le débit en m³/h pour une perte de charge de 1 bar', 'Le débit en m³/h pour la perte de charge nominale de dimensionnement', 'La pression maximale admissible en bar', 'Le diamètre nominal de la vanne'], bonne: 0 },
+  { q: 'Quelles sont les conséquences d\'un choix d\'autorité inadapté ?', choix: ['Une autorité inférieure à 0,33 dégrade trop fortement la progressivité de la régulation du débit', 'Une autorité supérieure à 0,5 augmente inutilement le coût de la vanne et la consommation du circulateur', 'Une autorité supérieure à 0,5 améliore toujours sensiblement le réglage'], bonnes: [0, 1] },
+  { q: 'À quoi correspond le KVS ?', choix: ['Au KV de la vanne ouverte à 100 %', 'Au KV de la vanne fermée, associé au débit de fuite', 'Au débit minimal du circulateur', 'La pression maximale admissible en bar'], bonne: 0 },
+  { q: 'Comment recherche-t-on le dimensionnement d\'une vanne de régulation ?', choix: ['En visant une autorité de 0,5, soit une perte de charge de la vanne équivalente à celle du réseau parcouru par le débit variable', 'En visant une perte de charge de vanne nulle', 'En choisissant le plus grand diamètre disponible', 'En visant une autorité de 0,1'], bonne: 0 },
+  { q: 'À quoi correspond le KV0 ?', choix: ['Au KV de la vanne fermée, associé au débit de fuite', 'Au KV à 100 % d\'ouverture', 'Au débit nominal du réseau', 'Au débit maximal du circulateur'], bonne: 0 },
+  { q: 'Une fois le débit et la perte de charge de la vanne connus, comment procéder ?', choix: ['Calculer le Kvs à partir de la formule Kvs = q / √Δpv100 (√=racine carré)', 'Utiliser l\'abaque fourni par le fabricant', 'Choisir arbitrairement le plus grand DN disponible'], bonnes: [0, 1] },
+  { q: 'Quelles affirmations concernant le KV0 sont exactes ?', choix: ['Il correspond au débit de fuite vanne fermée', 'Il est exprimé en pourcentage du KVS', 'Sa valeur doit être la plus faible possible', 'sa valeur doit être aussi proche que possible du KVS'], bonnes: [0, 1, 2] },
+  { q: 'Quelles règles de choix du Kvs / diamètre et de vérification faut-il respecter ?', choix: ['Choisir une vanne de Kvs ou de diamètre le plus proche mais plus faible, afin d\'assurer une autorité supérieure à 0,5', 'Vérifier dans tous les cas que l\'autorité est supérieure à 0,33', 'Choisir le diamètre selon le critère d\'autorité, en connaissance du débit et de la perte de charge', 'Choisir le diamètre égal à celui des canalisations dans tous les cas'], bonnes: [0, 1, 2] },
+  { q: 'Que représente l\'autorité d\'une vanne ?', choix: ['La part de perte de charge de la vanne dans la perte de charge totale considérée à pleine ouverture', 'La pression statique maximale', 'Le pourcentage de temps d\'ouverture', 'Le rapport puissance moteur/débit'], bonne: 0 },
+  { q: 'Quelle condition supplémentaire faut-il respecter pour une vanne à trois voies, au-delà de l\'autorité ?', choix: ['Maintenir un débit constant dans la voie commune, avec Δpv100 + Δpr100 < HMT/2 (HMT du circulateur placé sur la voie commune)', 'Augmenter le débit dans la voie bipasse', 'Fermer la voie bipasse à charge partielle', 'Doubler le circulateur'], bonne: 0 },
+  { q: 'Quelle plage d\'autorité est recommandée pour une régulation satisfaisante ?', choix: ['Entre 0,33 et 0,5', 'Entre 0 et 0,1', 'Entre 0,6 et 1', 'Toujours exactement 1'], bonne: 0 },
+  { q: 'Qu\'en est-il de la résistance hydraulique de la voie bipasse et d\'une vanne d\'équilibrage sur cette voie ?', choix: ['Il faut minimiser la résistance de la voie bipasse ; une vanne d\'équilibrage y est inutile, voire contre-indiquée (augmentation du débit de fuite)', 'Il faut maximiser la résistance de la bipasse et y installer une vanne d\'équilibrage', 'La bipasse doit être fermée en fonctionnement', 'La vanne d\'équilibrage est obligatoire sur la bipasse'], bonne: 0 },
+  { q: 'Quelles conséquences sont associées à une autorité trop faible ou trop élevée ?', choix: ['Sous 0,33, la progressivité de régulation se dégrade', 'Au-dessus de 0,5, pertes de charge et coûts de circulation augmentent', 'Au-dessus de 0,5, la régulation s\'améliore toujours fortement', 'Une faible autorité garantit une courbe linéaire'], bonnes: [0, 1] },
+  { q: 'Quelles affirmations sur le robinet thermostatique sont exactes ?', choix: ['Il peut être assimilé à une vanne à deux voies avec une régulation de température ambiante intégrée', 'Le fluide du bulbe thermostatique se dilate et actionne la fermeture du clapet lorsque la température ambiante s\'élève', 'Il régule la température de départ du générateur'], bonnes: [0, 1] },
+  { q: 'La caractéristique d\'une vanne désigne: ', choix: ['la courbe d\'évolution du KV en fonction de son ouverture ', 'la courbe d\'évolution de la puissance en fonction de son ouverture ', 'la courbe d\'évolution du débit en fonction de son ouverture '], bonne: 0 },
+
+
+
+
+];
+// ======================================================
+
+// --- Tirage aléatoire (mélange de Fisher-Yates) ---
+function tirerQuestions(banque, n) {
+  const copie = banque.slice();
+  for (let i = copie.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copie[i], copie[j]] = [copie[j], copie[i]];
+  }
+  return copie.slice(0, Math.min(n, copie.length));
+}
+
+// --- État ---
+let questions = [], index = 0, score = 0, reponsesEleve = [], verrouille = false;
+
+const $ = (id) => document.getElementById(id);
+
+function afficher(id) {
+  ['ecran-accueil', 'ecran-quiz', 'ecran-fin'].forEach(e => $(e).classList.add('cache'));
+  $(id).classList.remove('cache');
+}
+
+// --- Démarrage ---
+$('titre-qcm').textContent = CONFIG.titre;
+$('sous-titre').textContent =
+  'Un tirage de ' + Math.min(CONFIG.NB_QUESTIONS, BANQUE.length) +
+  ' questions parmi ' + BANQUE.length + ' vous sera proposé. Chaque partie est différente !';
+
+$('btn-demarrer').addEventListener('click', () => {
+  const nom = $('champ-nom').value.trim();
+  if (!nom) { $('champ-nom').focus(); $('champ-nom').style.borderColor = '#dc2626'; return; }
+  $('champ-nom').style.borderColor = '#cbd5e1';
+  questions = tirerQuestions(BANQUE, CONFIG.NB_QUESTIONS);
+  questions.forEach(q => {
+    // on mémélange aussi l'ordre des choix
+    const bonnesIdx = q.bonnes || [q.bonne]; // choix unique : une seule bonne réponse
+    q.multiple = !!q.bonnes;
+    const pairs = q.choix.map((c, i) => ({ c, ok: bonnesIdx.includes(i) }));
+    for (let i = pairs.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pairs[i], pairs[j]] = [pairs[j], pairs[i]];
+    }
+    q.choixMelanges = pairs;
+  });
+  index = 0; score = 0; reponsesEleve = [];
+  afficher('ecran-quiz');
+  montrerQuestion();
+});
+
+// --- Affichage d'une question ---
+let selection = new Set(); // réponses sélectionnées (index des choix)
+
+function montrerQuestion() {
+  verrouille = false;
+  selection = new Set();
+  const q = questions[index];
+  $('progression').textContent = 'Question ' + (index + 1) + ' sur ' + questions.length;
+  $('barre-progression').style.width = (index / questions.length * 100) + '%';
+  $('texte-question').textContent = q.q;
+  $('verdict').classList.add('cache');
+  const ancienneConsigne = document.querySelector('.consigne-multi');
+  if (ancienneConsigne) ancienneConsigne.remove();
+  const zone = $('zone-choix');
+  zone.innerHTML = '';
+
+  if (q.multiple) {
+    const consigne = document.createElement('p');
+    consigne.className = 'consigne-multi';
+    consigne.textContent = 'ATTENTION! Sélectionnez toutes les bonnes réponses puis validez.';
+    $('texte-question').after(consigne);
+  }
+  q.choixMelanges.forEach((p, i) => {
+    const b = document.createElement('button');
+    b.textContent = p.c;
+    b.addEventListener('click', () => {
+      if (verrouille) return;
+      if (q.multiple) {
+        if (selection.has(i)) { selection.delete(i); b.classList.remove('selectionnee'); }
+        else { selection.add(i); b.classList.add('selectionnee'); }
+      } else {
+        // choix unique : on remplace la sélection
+        selection = new Set([i]);
+        Array.from(zone.children).forEach((x, k) => {
+          if (x.id !== 'btn-valider') x.classList.toggle('selectionnee', k === i);
+        });
+      }
+    });
+    zone.appendChild(b);
+  });
+  const valider = document.createElement('button');
+  valider.id = 'btn-valider';
+  valider.textContent = 'Valider ma réponse';
+  valider.addEventListener('click', () => validerReponse());
+  zone.appendChild(valider);
+}
+
+// --- Validation de la réponse ---
+function validerReponse() {
+  if (verrouille || selection.size === 0) return;
+  verrouille = true;
+  const q = questions[index];
+  const nbBonnes = q.choixMelanges.filter(p => p.ok).length;
+  const correct = q.multiple
+    ? selection.size === nbBonnes && Array.from(selection).every(i => q.choixMelanges[i].ok)
+    : q.choixMelanges[Array.from(selection)[0]].ok;
+  if (correct) score++;
+  reponsesEleve.push((correct ? '✓' : '✗') + ' ' + q.q);
+  const boutons = Array.from($('zone-choix').children).filter(b => b.id !== 'btn-valider');
+  boutons.forEach((b, k) => {
+    b.disabled = true;
+    if (q.choixMelanges[k].ok) b.classList.add('bonne');
+    else if (selection.has(k)) b.classList.add('mauvaise');
+  });
+  const v = $('verdict');
+  v.textContent = correct ? 'Bonne réponse !' : 'Réponse incorrecte.';
+  if (!correct && q.multiple) v.textContent += ' (il fallait toutes les bonnes réponses)';
+  v.className = 'verdict ' + (correct ? 'ok' : 'ko');
+  v.classList.remove('cache');
+  $('btn-valider').disabled = true;
+  setTimeout(() => {
+    index++;
+    if (index < questions.length) montrerQuestion();
+    else terminer();
+  }, 2000);
+}
+
+// --- Fin ---
+function terminer() {
+  $('barre-progression').style.width = '100%';
+  $('score-final').textContent = score + ' / ' + questions.length;
+  const pct = score / questions.length;
+  $('message-final').textContent =
+    pct === 1 ? 'Parfait, un sans-faute !' :
+    pct >= .7 ? 'Très bien, continuez comme ça.' :
+    pct >= .5 ? 'C’est un début, révisez encore un peu.' :
+                'Il faut réviser ce chapitre.';
+  afficher('ecran-fin');
+  envoyerResultats();
+}
+
+// --- Envoi vers Google Sheets ---
+async function envoyerResultats() {
+  const statut = $('statut-envoi');
+  if (!CONFIG.URL_SCRIPT) {
+    statut.textContent = '(Envoi non configuré : renseignez CONFIG.URL_SCRIPT pour enregistrer les résultats.)';
+    statut.className = 'envoi';
+    return;
+  }
+  statut.textContent = 'Enregistrement du score…';
+  statut.className = 'envoi';
+  try {
+    const body = JSON.stringify({
+      nom: $('champ-nom').value.trim(),
+      score: score,
+      total: questions.length,
+      detail: reponsesEleve.join(' | '),
+    });
+    await fetch(CONFIG.URL_SCRIPT, {
+      method: 'POST',
+      // "no-cors" : l'Apps Script renvoie une réponse opaque mais reçoit bien les données
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain' },
+      body: body,
+    });
+    statut.textContent = '✔ Score enregistré. Merci !';
+  } catch (err) {
+    statut.textContent = '⚠ Impossible d’enregistrer le score. Prévenez votre formateur.';
+    statut.className = 'envoi err';
+  }
+}
+</script>
+</body>
+</html>
